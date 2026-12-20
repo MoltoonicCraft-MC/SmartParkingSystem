@@ -15,7 +15,7 @@ initDatabase();
 const app = express();
 const PORT = process.env.PORT || 5001;
 const ESP32_DEVICE_ID = process.env.ESP32_DEVICE_ID || 'ESP32_01';
-const ESP32_DEVICE_TOKEN = process.env.ESP32_DEVICE_TOKEN || '';
+const ESP32_DEVICE_TOKEN = process.env.ESP32_DEVICE_TOKEN || '123';
 
 app.use(cors());
 app.use(express.json());

@@ -7,7 +7,7 @@ app.use(express.json());
 
 const VALID_SLOTS = ['P01', 'P02', 'P03', 'P04'];
 const ESP32_DEVICE_ID = process.env.ESP32_DEVICE_ID || 'ESP32_01';
-const ESP32_DEVICE_TOKEN = process.env.ESP32_DEVICE_TOKEN || '';
+const ESP32_DEVICE_TOKEN = process.env.ESP32_DEVICE_TOKEN || '123';
 const HEARTBEAT_TIMEOUT_SECONDS = Number(process.env.HEARTBEAT_TIMEOUT_SECONDS || 30);
 const HOURLY_RATE_EGP = Number(process.env.HOURLY_RATE_EGP || 20);
 
