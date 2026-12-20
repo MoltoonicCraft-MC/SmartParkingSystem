@@ -4,53 +4,81 @@ import Navbar from './components/Navbar.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import ParkingSlots from './pages/ParkingSlots.jsx';
 import BookingPage from './pages/BookingPage.jsx';
-import AdminDashboard from './pages/AdminDashboard.jsx';
+import MyActivityPage from './pages/MyActivityPage.jsx';
+import ProfilePage from './pages/ProfilePage.jsx';
 
 const DEFAULT_STATS = {
-  total: 0,
+  total: 4,
   available: 0,
   occupied: 0,
   reserved: 0,
-  totalReservedBookings: 0,
-  reservedAndOccupied: 0,
+  unknown: 4,
   occupancyRate: 0,
+  hourlyRateEGP: 20,
+  device: { online: false, status: 'OFFLINE', lastHeartbeat: null },
 };
 
 export default function App() {
   const [activePage, setActivePage] = useState('dashboard');
   const [stats, setStats] = useState(DEFAULT_STATS);
   const [slots, setSlots] = useState([]);
+  const [customer, setCustomer] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('smart_parking_customer') || 'null');
+    } catch {
+      return null;
+    }
+  });
   const [bookings, setBookings] = useState([]);
-  const [preselectedSlotId, setPreselectedSlotId] = useState(null);
+  const [sessions, setSessions] = useState([]);
+  const [fees, setFees] = useState([]);
+  const [preselectedSlotNumber, setPreselectedSlotNumber] = useState('');
   const [error, setError] = useState('');
   const [lastUpdated, setLastUpdated] = useState(null);
 
-  const loadData = useCallback(async () => {
-    try {
-      const [availabilityData, slotsData, bookingsData] = await Promise.all([
-        api.getAvailability(),
-        api.getSlots(),
-        api.getBookings(),
-      ]);
-      setStats(availabilityData);
-      setSlots(slotsData);
-      setBookings(bookingsData);
-      setLastUpdated(new Date());
-      setError('');
-    } catch (err) {
-      setError('Cannot connect to backend API. Ensure the backend server is running on port 5001.');
-    }
+  const handleCustomerChange = useCallback((nextCustomer) => {
+    setCustomer(nextCustomer);
+    localStorage.setItem('smart_parking_customer', JSON.stringify(nextCustomer));
   }, []);
+
+  const loadData = useCallback(
+    async (overrideEmail) => {
+      try {
+        const [availabilityData, slotsPayload] = await Promise.all([
+          api.getAvailability(),
+          api.getSlots(),
+        ]);
+        setStats(availabilityData);
+        setSlots(slotsPayload.slots || []);
+        setLastUpdated(new Date());
+        setError('');
+
+        const activeEmail = overrideEmail ?? customer?.email;
+        if (activeEmail) {
+          const [b, s, f] = await Promise.all([
+            api.getMyBookings(activeEmail),
+            api.getMySessions(activeEmail),
+            api.getMyFees(activeEmail),
+          ]);
+          setBookings(b);
+          setSessions(s);
+          setFees(f);
+        }
+      } catch (err) {
+        setError('Unable to reach the Smart Parking backend API.');
+      }
+    },
+    [customer?.email]
+  );
 
   useEffect(() => {
     loadData();
-    // Auto-refresh every 5 seconds for near real-time ESP32 sensor updates
-    const timer = setInterval(loadData, 5000);
+    const timer = setInterval(() => loadData(), 5000);
     return () => clearInterval(timer);
   }, [loadData]);
 
   function handleReserveSlot(slot) {
-    setPreselectedSlotId(slot.id);
+    setPreselectedSlotNumber(slot.slot_number);
     setActivePage('booking');
   }
 
@@ -70,23 +98,37 @@ export default function App() {
         )}
 
         {activePage === 'slots' && (
-          <ParkingSlots slots={slots} onReserveSlot={handleReserveSlot} />
+          <ParkingSlots
+            slots={slots}
+            device={stats.device}
+            onReserveSlot={handleReserveSlot}
+          />
         )}
 
         {activePage === 'booking' && (
           <BookingPage
             slots={slots}
-            bookings={bookings}
-            preselectedSlotId={preselectedSlotId}
+            customer={customer}
+            preselectedSlotNumber={preselectedSlotNumber}
+            onCustomerChange={handleCustomerChange}
             onRefresh={loadData}
           />
         )}
 
-        {activePage === 'admin' && (
-          <AdminDashboard
-            slots={slots}
+        {activePage === 'activity' && (
+          <MyActivityPage
+            customer={customer}
             bookings={bookings}
-            stats={stats}
+            sessions={sessions}
+            fees={fees}
+            onRefresh={loadData}
+          />
+        )}
+
+        {activePage === 'profile' && (
+          <ProfilePage
+            customer={customer}
+            onCustomerChange={handleCustomerChange}
             onRefresh={loadData}
           />
         )}

@@ -5,328 +5,390 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// In-memory store for Vercel serverless (zero native dependencies, works on all Node versions)
-let nextSlotId = 1;
-let nextBookingId = 1;
-const slots = [];
-const bookings = [];
+const VALID_SLOTS = ['P01', 'P02', 'P03', 'P04'];
+const ESP32_DEVICE_ID = process.env.ESP32_DEVICE_ID || 'ESP32_01';
+const ESP32_DEVICE_TOKEN = process.env.ESP32_DEVICE_TOKEN || '';
+const HEARTBEAT_TIMEOUT_SECONDS = Number(process.env.HEARTBEAT_TIMEOUT_SECONDS || 30);
+const HOURLY_RATE_EGP = Number(process.env.HOURLY_RATE_EGP || 20);
 
-function computeDisplayStatus(physicalStatus, reservationStatus) {
-  if (physicalStatus === 'OCCUPIED') return 'OCCUPIED';
-  if (reservationStatus === 'RESERVED') return 'RESERVED';
-  return 'AVAILABLE';
-}
+// Zero-sample-data store for Vercel serverless (until SUPABASE_URL is connected)
+const parkingSpaces = VALID_SLOTS.map((slot_number, idx) => ({
+  id: idx + 1,
+  slot_number,
+  physical_status: 'UNKNOWN',
+  reservation_status: 'AVAILABLE',
+  last_sensor_update: null,
+  updated_at: new Date().toISOString(),
+}));
 
-function seed() {
-  if (slots.length > 0) return;
+const customers = [];
+const reservations = [];
+const parkingSessions = [];
+const parkingFees = [];
+const deviceState = {
+  device_name: ESP32_DEVICE_ID,
+  device_status: 'OFFLINE',
+  last_heartbeat: null,
+};
 
-  const now = new Date().toISOString();
-  const sampleOccupied = new Set(['P02', 'P05', 'P09', 'P14', 'P18']);
-  const sampleReserved = new Set(['P03', 'P11']);
+let nextCustomerId = 1;
+let nextReservationId = 1;
+let nextSessionId = 1;
+let nextFeeId = 1;
 
-  for (let i = 1; i <= 20; i++) {
-    const slotNumber = `P${String(i).padStart(2, '0')}`;
-    const isOccupied = sampleOccupied.has(slotNumber);
-    const isReserved = sampleReserved.has(slotNumber);
-    const physicalStatus = isOccupied ? 'OCCUPIED' : 'AVAILABLE';
-    const reservationStatus = isReserved ? 'RESERVED' : 'AVAILABLE';
-
-    slots.push({
-      id: nextSlotId++,
-      slot_number: slotNumber,
-      physical_status: physicalStatus,
-      reservation_status: reservationStatus,
-      status: computeDisplayStatus(physicalStatus, reservationStatus),
-      last_sensor_update: isOccupied ? now : null,
-    });
+function getDeviceStatus() {
+  if (!deviceState.last_heartbeat) {
+    return {
+      deviceName: deviceState.device_name,
+      status: 'OFFLINE',
+      online: false,
+      lastHeartbeat: null,
+      timeoutSeconds: HEARTBEAT_TIMEOUT_SECONDS,
+      warning: 'Parking sensor connection lost. Availability information may be outdated.',
+    };
   }
-
-  const today = now.split('T')[0];
-  const p03 = slots.find((s) => s.slot_number === 'P03');
-  const p11 = slots.find((s) => s.slot_number === 'P11');
-
-  if (p03) {
-    bookings.push({
-      id: nextBookingId++,
-      customer_name: 'Ali Hassan',
-      vehicle_plate: 'ABC-1234',
-      parking_slot_id: p03.id,
-      booking_date: today,
-      arrival_time: '10:30',
-      booking_status: 'RESERVED',
-      created_at: now,
-    });
-  }
-  if (p11) {
-    bookings.push({
-      id: nextBookingId++,
-      customer_name: 'Sara Ahmed',
-      vehicle_plate: 'XYZ-5678',
-      parking_slot_id: p11.id,
-      booking_date: today,
-      arrival_time: '14:00',
-      booking_status: 'RESERVED',
-      created_at: now,
-    });
-  }
-}
-
-function formatSlot(slot) {
-  const activeBooking = bookings
-    .filter((b) => b.parking_slot_id === slot.id && b.booking_status === 'RESERVED')
-    .sort((a, b) => b.id - a.id)[0] || null;
-
+  const ageSeconds = (Date.now() - new Date(deviceState.last_heartbeat).getTime()) / 1000;
+  const online = ageSeconds <= HEARTBEAT_TIMEOUT_SECONDS;
+  deviceState.device_status = online ? 'ONLINE' : 'OFFLINE';
   return {
-    ...slot,
-    is_reserved_and_occupied:
-      slot.physical_status === 'OCCUPIED' && slot.reservation_status === 'RESERVED',
-    active_booking: activeBooking,
+    deviceName: deviceState.device_name,
+    status: deviceState.device_status,
+    online,
+    lastHeartbeat: deviceState.last_heartbeat,
+    timeoutSeconds: HEARTBEAT_TIMEOUT_SECONDS,
+    warning: online
+      ? null
+      : 'Parking sensor connection lost. Availability information may be outdated.',
   };
 }
 
-function syncSlotStatus(slot) {
-  const hasActive = bookings.some(
-    (b) => b.parking_slot_id === slot.id && b.booking_status === 'RESERVED'
-  );
-  slot.reservation_status = hasActive ? 'RESERVED' : 'AVAILABLE';
-  slot.status = computeDisplayStatus(slot.physical_status, slot.reservation_status);
+function formatSlot(slot, isDeviceOnline) {
+  let status = 'UNKNOWN';
+  if (!isDeviceOnline) {
+    status = slot.reservation_status === 'RESERVED' ? 'RESERVED' : 'UNKNOWN';
+  } else if (slot.physical_status === 'OCCUPIED') {
+    status = 'OCCUPIED';
+  } else if (slot.reservation_status === 'RESERVED') {
+    status = 'RESERVED';
+  } else if (slot.physical_status === 'AVAILABLE') {
+    status = 'AVAILABLE';
+  }
+
+  return {
+    ...slot,
+    physical_status: isDeviceOnline ? slot.physical_status : 'UNKNOWN',
+    status,
+    is_reserved_and_occupied:
+      isDeviceOnline &&
+      slot.physical_status === 'OCCUPIED' &&
+      slot.reservation_status === 'RESERVED',
+  };
 }
 
-seed();
+function requireDeviceAuth(req, res, next) {
+  if (!ESP32_DEVICE_TOKEN) {
+    return res.status(503).json({
+      success: false,
+      error: 'ESP32_DEVICE_TOKEN is not configured on the server.',
+    });
+  }
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token || token !== ESP32_DEVICE_TOKEN) {
+    return res.status(401).json({ success: false, error: 'Unauthorized device credential.' });
+  }
+  if (req.body?.deviceId && req.body.deviceId !== ESP32_DEVICE_ID) {
+    return res.status(403).json({ success: false, error: 'Device ID mismatch.' });
+  }
+  next();
+}
 
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
-    service: 'Smart Parking Management System API (Vercel)',
-    esp32_endpoint: 'POST /api/sensors/update',
+    service: 'Smart Parking System API (Vercel - 4 Physical Spaces)',
+    slots: VALID_SLOTS,
+    hourlyRateEGP: HOURLY_RATE_EGP,
+    storage: process.env.SUPABASE_URL ? 'supabase-configured' : 'serverless-memory-no-sample-data',
+    device: getDeviceStatus(),
     timestamp: new Date().toISOString(),
   });
 });
 
-app.get('/api/slots', (req, res) => {
-  const sorted = [...slots].sort((a, b) => a.slot_number.localeCompare(b.slot_number));
-  res.json(sorted.map(formatSlot));
-});
+function handleSlots(req, res) {
+  const device = getDeviceStatus();
+  res.json({
+    device,
+    slots: parkingSpaces.map((s) => formatSlot(s, device.online)),
+  });
+}
+app.get('/api/parking/slots', handleSlots);
+app.get('/api/slots', handleSlots);
 
-app.get('/api/availability', (req, res) => {
-  const total = slots.length;
-  const occupied = slots.filter((s) => s.physical_status === 'OCCUPIED').length;
-  const reserved = slots.filter(
-    (s) => s.physical_status === 'AVAILABLE' && s.reservation_status === 'RESERVED'
-  ).length;
-  const available = slots.filter(
-    (s) => s.physical_status === 'AVAILABLE' && s.reservation_status === 'AVAILABLE'
-  ).length;
-  const totalReservedBookings = slots.filter((s) => s.reservation_status === 'RESERVED').length;
-  const reservedAndOccupied = slots.filter(
-    (s) => s.physical_status === 'OCCUPIED' && s.reservation_status === 'RESERVED'
-  ).length;
-  const occupancyRate = total > 0 ? Math.round(((occupied + reserved) / total) * 100) : 0;
+function handleAvailability(req, res) {
+  const device = getDeviceStatus();
+  const formatted = parkingSpaces.map((s) => formatSlot(s, device.online));
+  const total = formatted.length;
+  const available = formatted.filter((s) => s.status === 'AVAILABLE').length;
+  const occupied = formatted.filter((s) => s.status === 'OCCUPIED').length;
+  const reserved = formatted.filter((s) => s.status === 'RESERVED').length;
+  const unknown = formatted.filter((s) => s.status === 'UNKNOWN').length;
+  const occupancyRate =
+    device.online && total > 0 ? Math.round(((occupied + reserved) / total) * 100) : 0;
 
   res.json({
     total,
     available,
     occupied,
     reserved,
-    totalReservedBookings,
-    reservedAndOccupied,
+    unknown,
     occupancyRate,
+    hourlyRateEGP: HOURLY_RATE_EGP,
+    device,
     lastUpdated: new Date().toISOString(),
   });
-});
+}
+app.get('/api/parking/availability', handleAvailability);
+app.get('/api/availability', handleAvailability);
 
-app.post('/api/slots', (req, res) => {
-  const rawSlotNumber = String(req.body.slot_number || '').trim().toUpperCase();
-  if (!rawSlotNumber) {
-    return res.status(400).json({ error: 'Slot number is required (e.g., P21).' });
+app.post('/api/customers/register', (req, res) => {
+  const fullName = String(req.body.full_name || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const phoneNumber = String(req.body.phone_number || '').trim();
+  if (!fullName || !email.includes('@')) {
+    return res.status(400).json({ error: 'Valid full_name and email are required.' });
   }
-  if (slots.some((s) => s.slot_number === rawSlotNumber)) {
-    return res.status(409).json({ error: `Parking slot ${rawSlotNumber} already exists.` });
-  }
-  const slot = {
-    id: nextSlotId++,
-    slot_number: rawSlotNumber,
-    physical_status: 'AVAILABLE',
-    reservation_status: 'AVAILABLE',
-    status: 'AVAILABLE',
-    last_sensor_update: null,
+  const existing = customers.find((c) => c.email === email);
+  if (existing) return res.json(existing);
+  const customer = {
+    id: nextCustomerId++,
+    full_name: fullName,
+    email,
+    phone_number: phoneNumber || null,
+    rfid_card_id: null,
+    rfid_status: 'ACTIVE',
+    created_at: new Date().toISOString(),
   };
-  slots.push(slot);
-  res.status(201).json(formatSlot(slot));
+  customers.push(customer);
+  res.status(201).json(customer);
 });
 
-app.delete('/api/slots/:id', (req, res) => {
-  const slotId = Number(req.params.id);
-  const idx = slots.findIndex((s) => s.id === slotId);
-  if (idx === -1) {
-    return res.status(404).json({ error: 'Parking slot not found.' });
-  }
-  const [removed] = slots.splice(idx, 1);
-  for (let i = bookings.length - 1; i >= 0; i--) {
-    if (bookings[i].parking_slot_id === slotId) bookings.splice(i, 1);
-  }
-  res.json({ message: `Slot ${removed.slot_number} removed successfully.` });
+app.get('/api/customers/profile', (req, res) => {
+  const email = String(req.query.email || '').trim().toLowerCase();
+  const customer = customers.find((c) => c.email === email);
+  if (!customer) return res.status(404).json({ error: 'Customer account not found.' });
+  res.json(customer);
 });
 
-app.patch('/api/slots/:id/status', (req, res) => {
-  const slot = slots.find((s) => s.id === Number(req.params.id));
-  if (!slot) {
-    return res.status(404).json({ error: 'Parking slot not found.' });
-  }
-  const { status, physical_status } = req.body;
-  if (physical_status === 'OCCUPIED' || physical_status === 'AVAILABLE') {
-    slot.physical_status = physical_status;
-  } else if (status === 'OCCUPIED') {
-    slot.physical_status = 'OCCUPIED';
-  } else if (status === 'AVAILABLE' || status === 'RESERVED') {
-    slot.physical_status = 'AVAILABLE';
-    if (status === 'RESERVED') slot.reservation_status = 'RESERVED';
-  } else {
-    return res.status(400).json({ error: 'Invalid status. Use AVAILABLE, OCCUPIED, or RESERVED.' });
-  }
-  slot.status = computeDisplayStatus(slot.physical_status, slot.reservation_status);
-  slot.last_sensor_update = new Date().toISOString();
-  res.json(formatSlot(slot));
-});
-
-app.post('/api/sensors/update', (req, res) => {
-  const slotIdRaw = req.body.slotId || req.body.slot_number;
-  const { occupied } = req.body;
-  if (!slotIdRaw || typeof occupied !== 'boolean') {
-    return res.status(400).json({
-      error: 'Invalid payload. Expected JSON: { "slotId": "P01", "occupied": true }',
-    });
-  }
-  const slotNumber = String(slotIdRaw).trim().toUpperCase();
-  const slot = slots.find((s) => s.slot_number === slotNumber);
-  if (!slot) {
-    return res.status(404).json({ error: `Parking slot "${slotNumber}" not found.` });
-  }
-  slot.physical_status = occupied ? 'OCCUPIED' : 'AVAILABLE';
-  slot.status = computeDisplayStatus(slot.physical_status, slot.reservation_status);
-  slot.last_sensor_update = new Date().toISOString();
-
-  res.json({
-    success: true,
-    message: `Sensor update applied for ${slotNumber}: physical status is now ${slot.physical_status}.`,
-    slot: formatSlot(slot),
-  });
-});
-
-app.get('/api/bookings', (req, res) => {
-  const rows = [...bookings]
+app.get('/api/bookings/my', (req, res) => {
+  const email = String(req.query.email || '').trim().toLowerCase();
+  const customer = customers.find((c) => c.email === email);
+  if (!customer) return res.json([]);
+  const rows = reservations
+    .filter((r) => r.customer_id === customer.id)
     .sort((a, b) => b.id - a.id)
-    .map((b) => {
-      const slot = slots.find((s) => s.id === b.parking_slot_id);
-      return {
-        ...b,
-        slot_number: slot?.slot_number || '',
-        physical_status: slot?.physical_status || 'AVAILABLE',
-        slot_status: slot?.status || 'AVAILABLE',
-      };
+    .map((r) => {
+      const slot = parkingSpaces.find((s) => s.id === r.parking_slot_id);
+      return { ...r, slot_number: slot?.slot_number || '' };
     });
   res.json(rows);
 });
 
-app.get('/api/bookings/:id', (req, res) => {
-  const b = bookings.find((x) => x.id === Number(req.params.id));
-  if (!b) return res.status(404).json({ error: 'Booking not found.' });
-  const slot = slots.find((s) => s.id === b.parking_slot_id);
-  res.json({
-    ...b,
-    slot_number: slot?.slot_number || '',
-    physical_status: slot?.physical_status || 'AVAILABLE',
-    reservation_status: slot?.reservation_status || 'AVAILABLE',
-    slot_status: slot?.status || 'AVAILABLE',
-  });
-});
-
 app.post('/api/bookings', (req, res) => {
   const customerName = String(req.body.customer_name || '').trim();
-  const vehiclePlate = String(req.body.vehicle_plate || '').trim().toUpperCase();
-  const parkingSlotId = Number(req.body.parking_slot_id);
-  const bookingDate = String(req.body.booking_date || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const phoneNumber = String(req.body.phone_number || '').trim();
+  const slotNumber = String(req.body.slot_number || '').trim().toUpperCase();
+  const reservationDate = String(req.body.reservation_date || req.body.booking_date || '').trim();
   const arrivalTime = String(req.body.arrival_time || '').trim();
 
-  if (!customerName || customerName.length < 2) {
-    return res.status(400).json({ error: 'Please enter a valid customer name.' });
+  if (!customerName || !email.includes('@')) {
+    return res.status(400).json({ error: 'Please enter a valid name and email.' });
   }
-  if (!vehiclePlate || vehiclePlate.length < 2) {
-    return res.status(400).json({ error: 'Please enter a valid vehicle plate number.' });
+  if (!VALID_SLOTS.includes(slotNumber)) {
+    return res.status(400).json({ error: 'Select a valid slot (P01, P02, P03, or P04).' });
   }
-  if (!parkingSlotId) {
-    return res.status(400).json({ error: 'Please select a parking slot.' });
-  }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) {
-    return res.status(400).json({ error: 'Please select a valid booking date (YYYY-MM-DD).' });
-  }
-  if (!/^\d{2}:\d{2}$/.test(arrivalTime)) {
-    return res.status(400).json({ error: 'Please select a valid arrival time (HH:MM).' });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(reservationDate) || !/^\d{2}:\d{2}$/.test(arrivalTime)) {
+    return res.status(400).json({ error: 'Select a valid date and arrival time.' });
   }
 
-  const slot = slots.find((s) => s.id === parkingSlotId);
-  if (!slot) {
-    return res.status(404).json({ error: 'Selected parking slot does not exist.' });
-  }
+  const slot = parkingSpaces.find((s) => s.slot_number === slotNumber);
   if (slot.physical_status === 'OCCUPIED') {
-    return res.status(409).json({
-      error: `Slot ${slot.slot_number} is currently physically occupied and cannot be reserved.`,
-    });
+    return res.status(409).json({ error: `Slot ${slotNumber} is currently occupied.` });
   }
-  const hasActive = bookings.some(
-    (b) => b.parking_slot_id === parkingSlotId && b.booking_status === 'RESERVED'
-  );
-  if (hasActive || slot.reservation_status === 'RESERVED') {
-    return res.status(409).json({
-      error: `Slot ${slot.slot_number} is already reserved. Please choose another available slot.`,
-    });
+  if (slot.reservation_status === 'RESERVED') {
+    return res.status(409).json({ error: `Slot ${slotNumber} is already reserved.` });
+  }
+
+  let customer = customers.find((c) => c.email === email);
+  if (!customer) {
+    customer = {
+      id: nextCustomerId++,
+      full_name: customerName,
+      email,
+      phone_number: phoneNumber || null,
+      rfid_card_id: null,
+      rfid_status: 'ACTIVE',
+      created_at: new Date().toISOString(),
+    };
+    customers.push(customer);
   }
 
   const booking = {
-    id: nextBookingId++,
-    customer_name: customerName,
-    vehicle_plate: vehiclePlate,
-    parking_slot_id: parkingSlotId,
-    booking_date: bookingDate,
+    id: nextReservationId++,
+    customer_id: customer.id,
+    parking_slot_id: slot.id,
+    slot_number: slot.slot_number,
+    reservation_date: reservationDate,
     arrival_time: arrivalTime,
     booking_status: 'RESERVED',
     created_at: new Date().toISOString(),
   };
-  bookings.push(booking);
-  syncSlotStatus(slot);
+  reservations.push(booking);
+  slot.reservation_status = 'RESERVED';
+  slot.updated_at = new Date().toISOString();
 
-  res.status(201).json({
-    ...booking,
-    slot_number: slot.slot_number,
-    physical_status: slot.physical_status,
-    slot_status: slot.status,
+  res.status(201).json({ ...booking, full_name: customer.full_name, email: customer.email });
+});
+
+app.delete('/api/bookings/:id', (req, res) => {
+  const booking = reservations.find((r) => r.id === Number(req.params.id));
+  if (!booking) return res.status(404).json({ error: 'Reservation not found.' });
+  if (booking.booking_status !== 'RESERVED') {
+    return res.status(400).json({ error: 'Only active reservations can be cancelled.' });
+  }
+  booking.booking_status = 'CANCELLED';
+  const slot = parkingSpaces.find((s) => s.id === booking.parking_slot_id);
+  if (slot) {
+    slot.reservation_status = 'AVAILABLE';
+    slot.updated_at = new Date().toISOString();
+  }
+  res.json({ message: 'Reservation cancelled successfully.', id: booking.id });
+});
+
+app.get('/api/sessions/my', (req, res) => {
+  const email = String(req.query.email || '').trim().toLowerCase();
+  const customer = customers.find((c) => c.email === email);
+  if (!customer) return res.json([]);
+  res.json(parkingSessions.filter((s) => s.customer_id === customer.id));
+});
+
+app.get('/api/fees/my', (req, res) => {
+  const email = String(req.query.email || '').trim().toLowerCase();
+  const customer = customers.find((c) => c.email === email);
+  if (!customer) return res.json([]);
+  res.json(parkingFees.filter((f) => f.customer_id === customer.id));
+});
+
+// Authenticated ESP32 routes
+app.post('/api/devices/heartbeat', requireDeviceAuth, (req, res) => {
+  const now = new Date().toISOString();
+  deviceState.device_status = 'ONLINE';
+  deviceState.last_heartbeat = now;
+  res.json({ success: true, deviceId: ESP32_DEVICE_ID, status: 'ONLINE', lastHeartbeat: now });
+});
+
+app.post('/api/rfid/verify', requireDeviceAuth, (req, res) => {
+  const cardId = String(req.body.cardId || '').trim();
+  if (!cardId) {
+    return res.status(400).json({ success: false, authorized: false, message: 'cardId is required.' });
+  }
+  const customer = customers.find((c) => c.rfid_card_id === cardId);
+  if (!customer) {
+    return res.json({ success: true, authorized: false, message: 'Unregistered RFID card' });
+  }
+  if (customer.rfid_status === 'BLOCKED') {
+    return res.json({ success: true, authorized: false, message: 'RFID card is blocked' });
+  }
+  res.json({
+    success: true,
+    authorized: true,
+    customerId: String(customer.id),
+    message: 'Access authorized',
   });
 });
 
-function handleCancelBooking(req, res) {
-  const booking = bookings.find((b) => b.id === Number(req.params.id));
-  if (!booking) return res.status(404).json({ error: 'Booking not found.' });
-  if (booking.booking_status === 'CANCELLED') {
-    return res.status(400).json({ error: 'This booking is already cancelled.' });
+app.post('/api/sensors/update', requireDeviceAuth, (req, res) => {
+  const slotNumber = String(req.body.slotId || '').trim().toUpperCase();
+  const { occupied } = req.body;
+  if (!VALID_SLOTS.includes(slotNumber) || typeof occupied !== 'boolean') {
+    return res.status(400).json({ success: false, error: 'Expected slotId (P01-P04) and boolean occupied.' });
   }
-  booking.booking_status = 'CANCELLED';
-  const slot = slots.find((s) => s.id === booking.parking_slot_id);
-  if (slot) syncSlotStatus(slot);
+  const now = new Date().toISOString();
+  const slot = parkingSpaces.find((s) => s.slot_number === slotNumber);
+  slot.physical_status = occupied ? 'OCCUPIED' : 'AVAILABLE';
+  slot.last_sensor_update = now;
+  slot.updated_at = now;
+  deviceState.device_status = 'ONLINE';
+  deviceState.last_heartbeat = now;
+  res.json({ success: true, slot: formatSlot(slot, true) });
+});
 
-  res.json({
-    message: 'Reservation cancelled successfully.',
-    booking: {
-      ...booking,
-      slot_number: slot?.slot_number || '',
-      physical_status: slot?.physical_status || 'AVAILABLE',
-      slot_status: slot?.status || 'AVAILABLE',
-    },
-    slot: slot ? formatSlot(slot) : null,
-  });
-}
+app.post('/api/parking/entry', requireDeviceAuth, (req, res) => {
+  const slotNumber = String(req.body.slotId || '').trim().toUpperCase();
+  if (!VALID_SLOTS.includes(slotNumber)) {
+    return res.status(400).json({ success: false, error: 'Valid slotId (P01-P04) required.' });
+  }
+  const slot = parkingSpaces.find((s) => s.slot_number === slotNumber);
+  if (parkingSessions.some((s) => s.parking_slot_id === slot.id && s.session_status === 'ACTIVE')) {
+    return res.status(409).json({ success: false, error: `Active session already exists for ${slotNumber}.` });
+  }
+  const now = new Date().toISOString();
+  const session = {
+    id: nextSessionId++,
+    customer_id: null,
+    parking_slot_id: slot.id,
+    slot_number: slotNumber,
+    entry_time: now,
+    exit_time: null,
+    duration_minutes: null,
+    session_status: 'ACTIVE',
+  };
+  parkingSessions.push(session);
+  slot.physical_status = 'OCCUPIED';
+  slot.last_sensor_update = now;
+  res.status(201).json({ success: true, sessionId: session.id, slotId: slotNumber, entryTime: now });
+});
 
-app.delete('/api/bookings/:id', handleCancelBooking);
-app.post('/api/bookings/:id/cancel', handleCancelBooking);
+app.post('/api/parking/exit', requireDeviceAuth, (req, res) => {
+  const slotNumber = String(req.body.slotId || '').trim().toUpperCase();
+  const slot = parkingSpaces.find((s) => s.slot_number === slotNumber);
+  if (!slot) return res.status(404).json({ success: false, error: 'Invalid slotId.' });
+  const session = parkingSessions.find(
+    (s) => s.parking_slot_id === slot.id && s.session_status === 'ACTIVE'
+  );
+  if (!session) return res.status(404).json({ success: false, error: 'No active session found.' });
+
+  const exitTime = new Date().toISOString();
+  const durationMinutes = Math.max(
+    1,
+    Math.round((new Date(exitTime).getTime() - new Date(session.entry_time).getTime()) / 60000)
+  );
+  const billableHours = Math.max(1, Math.ceil(durationMinutes / 60));
+  const amount = Number((billableHours * HOURLY_RATE_EGP).toFixed(2));
+
+  session.exit_time = exitTime;
+  session.duration_minutes = durationMinutes;
+  session.session_status = 'COMPLETED';
+  slot.physical_status = 'AVAILABLE';
+  slot.reservation_status = 'AVAILABLE';
+  slot.last_sensor_update = exitTime;
+
+  const fee = {
+    id: nextFeeId++,
+    customer_id: session.customer_id,
+    parking_session_id: session.id,
+    slot_number: slotNumber,
+    amount,
+    currency: 'EGP',
+    calculation_status: 'CALCULATED',
+    payment_status: 'UNPAID',
+    created_at: exitTime,
+  };
+  parkingFees.push(fee);
+
+  res.json({ success: true, ...fee, durationMinutes, billableHours, entryTime: session.entry_time, exitTime });
+});
 
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });

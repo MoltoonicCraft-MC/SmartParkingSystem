@@ -1,10 +1,11 @@
 import React from 'react';
 
 const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard' },
-  { id: 'slots', label: 'Parking Slots' },
-  { id: 'booking', label: 'Book a Slot' },
-  { id: 'admin', label: 'Admin' },
+  { id: 'dashboard', label: 'Home' },
+  { id: 'slots', label: 'Parking Spaces' },
+  { id: 'booking', label: 'Reserve' },
+  { id: 'activity', label: 'My Activity' },
+  { id: 'profile', label: 'Profile' },
 ];
 
 export default function Navbar({ activePage, onNavigate }) {
@@ -16,7 +17,7 @@ export default function Navbar({ activePage, onNavigate }) {
           <span>Smart Parking System</span>
         </button>
 
-        <nav className="nav-links" aria-label="Main navigation">
+        <nav className="nav-links" aria-label="Customer navigation">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}

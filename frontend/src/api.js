@@ -17,28 +17,9 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  getAvailability: () => request('/availability'),
-  getSlots: () => request('/slots'),
-  addSlot: (slotNumber) =>
-    request('/slots', {
-      method: 'POST',
-      body: JSON.stringify({ slot_number: slotNumber }),
-    }),
-  deleteSlot: (id) =>
-    request(`/slots/${id}`, {
-      method: 'DELETE',
-    }),
-  updateSlotStatus: (id, payload) =>
-    request(`/slots/${id}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
-  sendSensorUpdate: (slotId, occupied) =>
-    request('/sensors/update', {
-      method: 'POST',
-      body: JSON.stringify({ slotId, occupied }),
-    }),
-  getBookings: () => request('/bookings'),
+  getAvailability: () => request('/parking/availability'),
+  getSlots: () => request('/parking/slots'),
+  getMyBookings: (email) => request(`/bookings/my?email=${encodeURIComponent(email)}`),
   createBooking: (booking) =>
     request('/bookings', {
       method: 'POST',
@@ -48,4 +29,12 @@ export const api = {
     request(`/bookings/${id}`, {
       method: 'DELETE',
     }),
+  getMySessions: (email) => request(`/sessions/my?email=${encodeURIComponent(email)}`),
+  getMyFees: (email) => request(`/fees/my?email=${encodeURIComponent(email)}`),
+  registerCustomer: (profile) =>
+    request('/customers/register', {
+      method: 'POST',
+      body: JSON.stringify(profile),
+    }),
+  getProfile: (email) => request(`/customers/profile?email=${encodeURIComponent(email)}`),
 };

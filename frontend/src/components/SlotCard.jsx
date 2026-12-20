@@ -6,14 +6,18 @@ export default function SlotCard({ slot, isSelected, onClick }) {
       ? 'occupied'
       : slot.status === 'RESERVED'
       ? 'reserved'
-      : 'available';
+      : slot.status === 'AVAILABLE'
+      ? 'available'
+      : 'unknown';
 
   const badgeClass =
     slot.status === 'OCCUPIED'
       ? 'badge-red'
       : slot.status === 'RESERVED'
       ? 'badge-orange'
-      : 'badge-green';
+      : slot.status === 'AVAILABLE'
+      ? 'badge-green'
+      : 'badge-gray';
 
   return (
     <button
@@ -29,12 +33,14 @@ export default function SlotCard({ slot, isSelected, onClick }) {
         Sensor: <strong>{slot.physical_status}</strong>
       </span>
       <span className="slot-meta">
-        {slot.is_reserved_and_occupied
+        {slot.status === 'UNKNOWN'
+          ? 'Sensor offline / awaiting data'
+          : slot.is_reserved_and_occupied
           ? 'Reserved & Occupied'
           : slot.reservation_status === 'RESERVED'
-          ? 'Online Reserved'
+          ? 'Reserved online'
           : slot.physical_status === 'OCCUPIED'
-          ? 'Walk-in / Unreserved'
+          ? 'Physically occupied'
           : 'Ready to reserve'}
       </span>
     </button>

@@ -2,7 +2,8 @@ import React from 'react';
 import StatCard from '../components/StatCard.jsx';
 
 export default function Dashboard({ stats, lastUpdated, onFindSlot }) {
-  const total = stats.total || 0;
+  const total = stats.total || 4;
+  const device = stats.device || { online: false, status: 'OFFLINE', lastHeartbeat: null };
   const occupiedPct = total ? (stats.occupied / total) * 100 : 0;
   const reservedPct = total ? (stats.reserved / total) * 100 : 0;
   const availablePct = total ? (stats.available / total) * 100 : 0;
@@ -11,46 +12,35 @@ export default function Dashboard({ stats, lastUpdated, onFindSlot }) {
     <div className="stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Parking Dashboard</h1>
+          <h1 className="page-title">Parking Availability</h1>
           <p className="page-subtitle">
-            Real-time overview of parking slot availability and ESP32 sensor status
+            Live availability for our 4 physical parking spaces (P01–P04)
           </p>
         </div>
         <div className="live-pill">
-          <span className="live-dot" />
-          Auto-refresh {lastUpdated ? `• ${lastUpdated.toLocaleTimeString()}` : ''}
+          <span
+            className="live-dot"
+            style={{ background: device.online ? 'var(--green)' : '#94a3b8' }}
+          />
+          ESP32 {device.status}
+          {lastUpdated ? ` • ${lastUpdated.toLocaleTimeString()}` : ''}
         </div>
       </div>
 
+      {!device.online && (
+        <div className="alert alert-error">
+          <strong>Parking sensor connection lost.</strong> Availability information may be outdated.
+          {device.lastHeartbeat && (
+            <> Last communication: {new Date(device.lastHeartbeat).toLocaleString()}.</>
+          )}
+        </div>
+      )}
+
       <div className="stats-grid">
-        <StatCard
-          label="Total Parking Slots"
-          value={stats.total}
-          colorClass="blue"
-          hint="Configured in system"
-        />
-        <StatCard
-          label="Available Slots"
-          value={stats.available}
-          colorClass="green"
-          hint="Ready to reserve or park"
-        />
-        <StatCard
-          label="Occupied Slots"
-          value={stats.occupied}
-          colorClass="red"
-          hint={
-            stats.reservedAndOccupied > 0
-              ? `Includes ${stats.reservedAndOccupied} reserved & occupied`
-              : 'Detected by sensor / admin'
-          }
-        />
-        <StatCard
-          label="Reserved Slots"
-          value={stats.reserved}
-          colorClass="orange"
-          hint="Waiting for vehicle arrival"
-        />
+        <StatCard label="Total Spaces" value={stats.total} colorClass="blue" hint="P01, P02, P03, P04" />
+        <StatCard label="Available Spaces" value={stats.available} colorClass="green" hint="Ready to reserve" />
+        <StatCard label="Occupied Spaces" value={stats.occupied} colorClass="red" hint="Detected by ESP32" />
+        <StatCard label="Reserved Spaces" value={stats.reserved} colorClass="orange" hint="Booked online" />
       </div>
 
       <div className="card">
@@ -58,7 +48,7 @@ export default function Dashboard({ stats, lastUpdated, onFindSlot }) {
           <h2 className="section-title" style={{ marginBottom: 0 }}>
             Parking Occupancy Indicator
           </h2>
-          <strong>{stats.occupancyRate || 0}% utilized</strong>
+          <strong>{device.online ? `${stats.occupancyRate || 0}% utilized` : 'Sensor Offline'}</strong>
         </div>
 
         <div className="progress-track" role="img" aria-label="Parking occupancy bar">
@@ -77,6 +67,9 @@ export default function Dashboard({ stats, lastUpdated, onFindSlot }) {
           <span className="legend-item">
             <span className="dot red" /> Occupied ({stats.occupied})
           </span>
+          <span className="legend-item">
+            <span className="dot" style={{ background: '#94a3b8' }} /> Unknown ({stats.unknown || 0})
+          </span>
         </div>
 
         <div style={{ marginTop: '1.5rem' }}>
@@ -87,24 +80,23 @@ export default function Dashboard({ stats, lastUpdated, onFindSlot }) {
       </div>
 
       <div className="card">
-        <h2 className="section-title">Hardware & Sensor Status</h2>
-        <p className="page-subtitle" style={{ marginBottom: '0.65rem' }}>
-          This backend is ready to receive HTTP updates from an <strong>ESP32</strong> microcontroller
-          over Wi-Fi via <code>POST /api/sensors/update</code>. Currently running with simulated
-          sensor data until physical hardware is connected.
-        </p>
+        <h2 className="section-title">System Information</h2>
         <div className="detail-grid" style={{ marginBottom: 0 }}>
           <div className="detail-item">
-            <span>Status Model</span>
-            <strong>Physical &amp; Reservation Separated</strong>
+            <span>ESP32 Connection Status</span>
+            <strong>{device.online ? 'ESP32 Online' : 'ESP32 Offline'}</strong>
           </div>
           <div className="detail-item">
-            <span>Active Reservations</span>
-            <strong>{stats.totalReservedBookings ?? stats.reserved}</strong>
+            <span>Last Communication</span>
+            <strong>
+              {device.lastHeartbeat
+                ? new Date(device.lastHeartbeat).toLocaleString()
+                : 'No heartbeat received yet'}
+            </strong>
           </div>
           <div className="detail-item">
-            <span>Reserved &amp; Occupied</span>
-            <strong>{stats.reservedAndOccupied ?? 0}</strong>
+            <span>Parking Rate</span>
+            <strong>{stats.hourlyRateEGP || 20} EGP / hour</strong>
           </div>
         </div>
       </div>

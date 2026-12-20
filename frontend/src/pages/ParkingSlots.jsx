@@ -1,14 +1,8 @@
 import React, { useState } from 'react';
 import SlotCard from '../components/SlotCard.jsx';
 
-const FILTERS = ['ALL', 'AVAILABLE', 'RESERVED', 'OCCUPIED'];
-
-export default function ParkingSlots({ slots, onReserveSlot }) {
-  const [filter, setFilter] = useState('ALL');
+export default function ParkingSlots({ slots, device, onReserveSlot }) {
   const [selectedSlot, setSelectedSlot] = useState(null);
-
-  const filteredSlots =
-    filter === 'ALL' ? slots : slots.filter((slot) => slot.status === filter);
 
   const currentSelected = selectedSlot
     ? slots.find((s) => s.id === selectedSlot.id) || null
@@ -18,27 +12,21 @@ export default function ParkingSlots({ slots, onReserveSlot }) {
     <div className="stack">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Parking Slots</h1>
+          <h1 className="page-title">Parking Spaces (P01–P04)</h1>
           <p className="page-subtitle">
-            Click an available (green) slot to view its details and reserve it online.
+            View the 4 physical parking spaces. Click an available (green) slot to reserve it.
           </p>
         </div>
       </div>
 
-      <div className="filter-bar">
-        {FILTERS.map((item) => (
-          <button
-            key={item}
-            className={`btn btn-sm ${filter === item ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setFilter(item)}
-          >
-            {item}
-          </button>
-        ))}
-      </div>
+      {!device?.online && (
+        <div className="alert alert-error">
+          <strong>Parking sensor connection lost.</strong> Availability information may be outdated.
+        </div>
+      )}
 
-      <div className="slot-grid">
-        {filteredSlots.map((slot) => (
+      <div className="slot-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+        {slots.map((slot) => (
           <SlotCard
             key={slot.id}
             slot={slot}
@@ -47,12 +35,6 @@ export default function ParkingSlots({ slots, onReserveSlot }) {
           />
         ))}
       </div>
-
-      {filteredSlots.length === 0 && (
-        <div className="card">
-          <p className="page-subtitle">No parking slots match the selected filter.</p>
-        </div>
-      )}
 
       {currentSelected && (
         <div className="card detail-panel">
@@ -70,11 +52,11 @@ export default function ParkingSlots({ slots, onReserveSlot }) {
 
           <div className="detail-grid">
             <div className="detail-item">
-              <span>Display Status</span>
+              <span>Status</span>
               <strong>{currentSelected.status}</strong>
             </div>
             <div className="detail-item">
-              <span>Physical Occupancy (Sensor)</span>
+              <span>Physical Sensor</span>
               <strong>{currentSelected.physical_status}</strong>
             </div>
             <div className="detail-item">
@@ -91,17 +73,6 @@ export default function ParkingSlots({ slots, onReserveSlot }) {
             </div>
           </div>
 
-          {currentSelected.active_booking && (
-            <div className="alert alert-success" style={{ marginBottom: '1rem' }}>
-              Active Booking #{currentSelected.active_booking.id}:{' '}
-              <strong>{currentSelected.active_booking.customer_name}</strong> (
-              {currentSelected.active_booking.vehicle_plate}) —{' '}
-              {currentSelected.active_booking.booking_date} at{' '}
-              {currentSelected.active_booking.arrival_time}
-              {currentSelected.is_reserved_and_occupied && ' • Vehicle physically detected!'}
-            </div>
-          )}
-
           {currentSelected.status === 'AVAILABLE' ? (
             <button
               className="btn btn-primary"
@@ -111,8 +82,7 @@ export default function ParkingSlots({ slots, onReserveSlot }) {
             </button>
           ) : (
             <p className="page-subtitle">
-              This slot cannot be reserved because it is currently{' '}
-              <strong>{currentSelected.status.toLowerCase()}</strong>.
+              This space is currently <strong>{currentSelected.status.toLowerCase()}</strong>.
             </p>
           )}
         </div>
